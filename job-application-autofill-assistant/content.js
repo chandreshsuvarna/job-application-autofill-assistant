@@ -17,6 +17,7 @@ function injectControlPanel() {
   document.getElementById('start-auto-btn').addEventListener('click', () => {
     if (isMichaelPage()) { mpToggle(); return; }
     if (typeof isIndeed === 'function' && isIndeed()) { indToggle(); return; }
+    if (typeof isNaukri === 'function' && isNaukri()) { nkToggle(); return; }
     isRunning = !isRunning;
     const btn = document.getElementById('start-auto-btn');
     const status = document.getElementById('auto-status');
@@ -241,6 +242,61 @@ function mpButton(running) {
 function mpVisible(el) { return !!(el && (el.offsetParent !== null || el.getClientRects().length)); }
 function mpText(el) { return ((el.innerText || el.value || el.textContent || '') + '').trim().toLowerCase(); }
 
+// ---------- JOB TITLE FILTER (only apply to jobs whose title matches what you searched for) ----------
+const MP_SCAN_PAGES = 5;   // extra result pages scanned (in the background) to find enough matching jobs
+async function mpGetFilter() {
+  const p = await new Promise(r => chrome.storage.local.get(['jobTitle', 'titleFilter', 'excludeWords'], r));
+  const split = v => (v || '').split(/[,;\n]/).map(x => x.trim()).filter(Boolean);
+  let include = split(p.titleFilter);
+  if (!include.length && p.jobTitle) include = [p.jobTitle];
+  const exclude = p.excludeWords === undefined ? ['presales', 'pre-sales', 'sales'] : split(p.excludeWords);
+  return { include, exclude };
+}
+const mpTokenRe = tok => tok === 'it' ? /\b(it|information technology)\b/ : new RegExp('\\b' + mpEsc(tok) + '\\b');
+function mpPhraseIn(phrase, hay) { return mpNorm(phrase).split(' ').filter(Boolean).every(t => mpTokenRe(t).test(hay)); }
+function mpJobSlug(url) { try { return decodeURIComponent((url.split('/job-detail/')[1] || '').split('/')[0]).replace(/[-_]+/g, ' '); } catch (e) { return ''; } }
+function mpJobMatches(job, f) {
+  const title = ' ' + mpNorm(job.title) + ' ', slug = ' ' + mpNorm(mpJobSlug(job.url)) + ' ', both = title + slug;
+  if (f.exclude.some(x => { const n = mpNorm(x); return n && new RegExp('\\b' + mpEsc(n).replace(/ /g, '\\s+') + '\\b').test(both); })) return false;
+  if (!f.include.length) return true;
+  return f.include.some(ph => mpPhraseIn(ph, title) || mpPhraseIn(ph, slug));   // title text OR the job URL slug (which is built from the title)
+}
+function mpCollectJobs(root, base) {
+  const byUrl = new Map();
+  root.querySelectorAll('a[href*="/job-detail/"]').forEach(a => {
+    let url; try { url = new URL(a.getAttribute('href'), base).href.split('#')[0]; } catch (e) { return; }
+    const t = ((a.innerText || a.textContent || '') + '').trim().replace(/\s+/g, ' ');
+    const good = t && !/^(view job|save job|apply|read more|more|details)\b/i.test(t) ? t : '';
+    const cur = byUrl.get(url) || { url, title: '' };
+    if (good.length > cur.title.length) cur.title = good;
+    byUrl.set(url, cur);
+  });
+  return Array.from(byUrl.values());
+}
+async function mpBuildQueue() {
+  const f = await mpGetFilter();
+  const seen = new Set(); const queue = []; let rejected = 0;
+  const add = jobs => jobs.forEach(j => { if (seen.has(j.url)) return; seen.add(j.url); if (mpJobMatches(j, f)) queue.push(j.url); else rejected++; });
+  add(mpCollectJobs(document, window.location.href));
+  if (queue.length < MP_MAX_JOBS) {                 // look at the next result pages too
+    const u = new URL(window.location.href);
+    const first = parseInt(u.searchParams.get('page') || '0', 10) || 0;
+    for (let i = 1; i <= MP_SCAN_PAGES && queue.length < MP_MAX_JOBS; i++) {
+      mpStatus(`Scanning result page ${first + i + 1} for "${f.include.join(' / ')}" (${queue.length} matches so far)...`);
+      try {
+        u.searchParams.set('page', String(first + i));
+        const html = await (await fetch(u.href, { credentials: 'same-origin' })).text();
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const jobs = mpCollectJobs(doc, u.href);
+        if (!jobs.length) break;
+        add(jobs);
+      } catch (e) { break; }
+      await mpSleep(600);
+    }
+  }
+  return { queue: queue.slice(0, MP_MAX_JOBS), rejected, filter: f };
+}
+
 async function mpToggle() {
   const st = await mpGet();
   if (st && st.running) {
@@ -264,12 +320,15 @@ async function mpToggle() {
   if (isDetail) {
     queue = [window.location.href];
   } else {
-    const seen = new Set();
-    document.querySelectorAll('a[href*="/job-detail/"]').forEach(a => {
-      const url = a.href.split('#')[0];
-      if (!seen.has(url) && mpText(a).length > 2) { seen.add(url); queue.push(url); }
-    });
-    queue = queue.slice(0, MP_MAX_JOBS);
+    mpStatus('Filtering jobs by title...');
+    const built = await mpBuildQueue();
+    queue = built.queue;
+    if (queue.length === 0) {
+      mpStatus(`No job titles matched "${built.filter.include.join(' / ')}" (skipped ${built.rejected}). Widen "Job title must contain" in the popup.`);
+      return;
+    }
+    mpStatus(`${queue.length} matching job(s), ${built.rejected} skipped (title mismatch / excluded).`);
+    await mpSleep(1200);
   }
   if (queue.length === 0) {
     mpStatus('No jobs found. Open michaelpage.co.in/jobs first.');
@@ -389,14 +448,37 @@ function mpIgnored(el) { return !!el.closest(MP_IGNORE); }
 // The whole page (buttons like Next / Apply Now live OUTSIDE the <form> on Michael Page)
 function mpScope() { return document; }
 
+const MP_BTN_SEL = 'button, input[type="submit"], input[type="button"], a.button, a.btn, a[role="button"], [role="button"], a[class*="btn"], a[class*="button"], div[class*="btn"], div[class*="button"], span[class*="btn"], span[class*="button"], a[href*="step"], a[href*="next"]';
+function mpRealClick(el) {
+  el.scrollIntoView({ block: 'center' });
+  ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].forEach(t => el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window })));
+  el.click();
+}
+// Re-fire validation events on every filled field so the site enables Next / Apply Now
+function mpRevalidate() {
+  document.querySelectorAll('input, textarea, select').forEach(el => {
+    const t = (el.type || 'text').toLowerCase();
+    if (['hidden', 'checkbox', 'radio', 'file', 'submit', 'button'].includes(t) || mpIgnored(el) || !el.value) return;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('blur', { bubbles: false }));
+    el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+  });
+}
+function mpButtonTexts() {
+  return Array.from(document.querySelectorAll(MP_BTN_SEL)).filter(el => mpVisible(el) && !mpIgnored(el))
+    .map(el => mpText(el).slice(0, 18)).filter(Boolean).slice(0, 8).join(' | ');
+}
 function mpClickables(scope) {
-  return Array.from(scope.querySelectorAll('button, input[type="submit"], input[type="button"], a.button, a.btn, a[role="button"], [role="button"], a[class*="btn"], a[class*="button"]'))
+  return Array.from(scope.querySelectorAll(MP_BTN_SEL))
     .filter(el => mpVisible(el) && !mpIgnored(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true' && !el.classList.contains('disabled'));
 }
 
 // A Next/Continue button that exists but is disabled (form not valid yet)
 function mpFindDisabledNext() {
-  return Array.from(document.querySelectorAll('button, input[type="submit"], input[type="button"], a.button, a.btn, [role="button"]'))
+  const deepD = mpDeepFind(/^(next( step)?|continue)$/, true);
+  if (deepD && mpIsDisabledEl(deepD)) return deepD;
+  return Array.from(document.querySelectorAll(MP_BTN_SEL))
     .find(el => mpVisible(el) && !mpIgnored(el) && /^(next( step)?|continue)\b/.test(mpText(el)) &&
       (el.disabled || el.getAttribute('aria-disabled') === 'true' || el.classList.contains('disabled'))) || null;
 }
@@ -413,14 +495,64 @@ function mpEmptyRequired() {
 }
 
 // Final action: Apply / Submit
-function mpFindSubmit(scope) {
+function mpFindSubmit0(scope) {
   return mpClickables(scope || document).find(el => /^(submit( application)?|apply( now| for this job| for job)?|send( application)?|confirm|finish|complete)$/.test(mpText(el))) || null;
 }
 // Step action: Next / Continue
-function mpFindNext(scope) {
+function mpFindNext0(scope) {
   return mpClickables(scope || document).find(el => /^(next( step)?|continue|proceed|save (&|and) continue|go to next step)$/.test(mpText(el)) || /^next\b/.test(mpText(el))) || null;
 }
 
+
+// ---------- DEEP, TEXT-BASED FINDERS (works for non-<button> elements, shadow DOM and same-origin iframes) ----------
+function mpShadowOf(el) {
+  try { if (el.shadowRoot) return el.shadowRoot; } catch (e) {}
+  try { if (typeof chrome !== 'undefined' && chrome.dom && chrome.dom.openOrClosedShadowRoot) return chrome.dom.openOrClosedShadowRoot(el); } catch (e) {}
+  return null;
+}
+function mpDeepElements(root, out) {
+  root = root || document; out = out || [];
+  root.querySelectorAll('*').forEach(el => {
+    out.push(el);
+    const sr = mpShadowOf(el);
+    if (sr) mpDeepElements(sr, out);
+    if (el.tagName === 'IFRAME') { try { if (el.contentDocument) mpDeepElements(el.contentDocument, out); } catch (e) {} }
+  });
+  return out;
+}
+function mpIsDisabledEl(el) {
+  const c = el.closest && el.closest('button, a, [role="button"], input') || el;
+  let pe = '';
+  try { pe = (c.ownerDocument.defaultView || window).getComputedStyle(c).pointerEvents; } catch (e) {}
+  return !!(c.disabled || c.getAttribute('aria-disabled') === 'true' || /(^|[\s_-])disabled([\s_-]|$)/i.test(c.className && c.className.toString ? c.className.toString() : '') || pe === 'none');
+}
+// Leaf-most visible elements whose whole text matches `re`; returns the clickable ancestor (or the element itself)
+function mpDeepFind(re, includeDisabled, noIgnore) {
+  const skip = new Set(['SCRIPT', 'STYLE', 'HTML', 'BODY', 'HEAD', 'NOSCRIPT', 'OPTION', 'SELECT']);
+  const cands = mpDeepElements().filter(el => {
+    if (skip.has(el.tagName) || !mpVisible(el) || (!noIgnore && mpIgnored(el)) || (el.closest && el.closest('#auto-applier-bar'))) return false;
+    const t = ((el.innerText || el.textContent || el.value || '') + '').trim().toLowerCase().replace(/\s+/g, ' ');
+    return t.length > 0 && t.length < 30 && re.test(t);
+  });
+  const leaves = cands.filter(c => !cands.some(o => o !== c && c.contains(o)));
+  const mapped = leaves.map(el => (el.closest && el.closest('button, a, [role="button"], [onclick]')) || el);
+  return mapped.find(el => includeDisabled || !mpIsDisabledEl(el)) || null;
+}
+const MP_RE_SUBMIT = /^(submit( application)?|apply( now| for this job| for job)?|send( application)?|confirm|finish|complete)$/;
+const MP_RE_NEXT = /^(next( step)?|continue|proceed|save (&|and) continue|go to next step)$/;
+function mpFindSubmit(scope) { return mpFindSubmit0(scope) || mpDeepFind(MP_RE_SUBMIT) || mpDeepFind(/^apply now$/, false, true); }
+function mpFindNext(scope) { return mpFindNext0(scope) || mpDeepFind(MP_RE_NEXT) || mpDeepFind(MP_RE_NEXT, false, true); }
+function mpDiag() {
+  const all = mpDeepElements();
+  const ifr = Array.from(document.querySelectorAll('iframe')).map(f => (f.src || 'inline').replace(/^https?:\/\//, '').slice(0, 25));
+  const shadows = all.filter(e => mpShadowOf(e)).length;
+  const custom = Array.from(new Set(all.filter(e => e.tagName.includes('-')).map(e => e.tagName.toLowerCase()))).slice(0, 4).join(',');
+  const txt = el => ((el.innerText || el.textContent || el.value || '') + '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const hits = all.filter(el => !['SCRIPT', 'STYLE', 'HTML', 'BODY', 'HEAD'].includes(el.tagName) && /\bnext\b/.test(txt(el)) && txt(el).length < 40);
+  const leaf = hits.filter(c => !hits.some(o => o !== c && c.contains(o))).slice(0, 3)
+    .map(el => `${el.tagName.toLowerCase()}.${String(el.className || '').slice(0, 20)}[vis=${mpVisible(el)},ignored=${mpIgnored(el)},dis=${mpIsDisabledEl(el)}]`);
+  return `els:${all.length}; iframes:${ifr.join(',') || 'none'}; shadow:${shadows}; custom:${custom || 'none'}; next-like:${leaf.join(' ; ') || 'NONE in DOM'}`;
+}
 // Text that belongs to ONE checkbox only (its own label / the smallest wrapper holding just that checkbox)
 function mpCheckboxText(cb) {
   const parts = [];
@@ -440,7 +572,7 @@ function mpIsMarketing(cb) {
   return /email me more jobs|more jobs like this|newsletter|job alerts? (by|via)|similar jobs/.test(t) && !/privacy|consent|terms and conditions|submitting your/.test(t);
 }
 function mpAllBoxes(scope) {
-  return Array.from(scope.querySelectorAll('input[type="checkbox"]')).filter(cb => !cb.disabled && !mpIgnored(cb));
+  return mpDeepElements().filter(el => el.tagName === 'INPUT' && el.type === 'checkbox' && !el.disabled && !mpIgnored(el));
 }
 // Privacy / consent: checkbox "IMPORTANT: By submitting your email address..."
 function mpConsentBoxes(scope) {
@@ -517,6 +649,164 @@ async function mpRunStep() {
   if (st.stage === 'form') await mpFormLoop();
 }
 
+// ================= REMEMBERED DROPDOWNS (learn once / typed in popup, reuse on every job) =================
+// Answers live in chrome.storage.local -> mpDropdowns { "<field name>": "<option text>" }.
+// Field name = the placeholder without "Select " ("Select Sub Industry" -> "sub industry"), or the label above the box.
+const MP_PLACEHOLDER = /^(select|choose|please|--|-|pick)/i;
+const mpNorm = t => (t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const mpEsc = t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const mpTxt = el => ((el.innerText || el.textContent || el.value || '') + '').trim();
+const mpFirstLine = t => (t || '').split('\n').map(x => x.trim()).filter(Boolean)[0] || '';
+const mpPhKey = t => { const l = mpFirstLine(t); return (MP_PLACEHOLDER.test(l) && l.length < 45) ? mpNorm(l.replace(/^(select|choose|pick)\s+(an?\s+|the\s+)?/i, '')) : ''; };
+
+function mpControlLabel(el) {                   // label for native <select>/role=combobox
+  const doc = el.ownerDocument;
+  let t = '';
+  if (el.id) { try { const l = doc.querySelector(`label[for="${el.id.replace(/"/g, '\\"')}"]`); if (l) t = l.innerText || l.textContent || ''; } catch (e) {} }
+  if (!t) t = el.getAttribute('aria-label') || '';
+  if (!t) {
+    const ctl = 'select, [role="combobox"], [aria-haspopup="listbox"], input, textarea';
+    let node = el.parentElement, best = null;
+    while (node && node !== doc.body) { if (node.querySelectorAll(ctl).length > 1) break; best = node; node = node.parentElement; }
+    if (best) { t = mpTxt(best).split('\n').map(x => x.trim()).filter(Boolean).find(x => x.length < 100 && !MP_PLACEHOLDER.test(x) && !/required/i.test(x)) || ''; }
+  }
+  return mpNorm(t);
+}
+function mpLabelAbove(el) {                     // nearest short text before the control (works for any custom widget)
+  const own = mpTxt(el);
+  let node = el;
+  for (let i = 0; i < 5 && node && node.parentElement && node.parentElement !== node.ownerDocument.body; i++) {
+    let sib = node.previousElementSibling, n = 0;
+    while (sib && n < 3) {
+      const t = mpFirstLine(mpTxt(sib));
+      if (t && t.length < 80 && !MP_PLACEHOLDER.test(t) && !/required/i.test(t) && t !== own) return mpNorm(t);
+      sib = sib.previousElementSibling; n++;
+    }
+    node = node.parentElement;
+  }
+  return '';
+}
+function mpPlaceholderTriggers() {              // custom dropdowns that currently show "Select ..."
+  const skip = new Set(['SCRIPT', 'STYLE', 'HTML', 'BODY', 'HEAD', 'OPTION', 'SELECT', 'OPTGROUP', 'NOSCRIPT']);
+  const c = mpDeepElements().filter(el => {
+    if (skip.has(el.tagName) || !mpVisible(el) || mpIgnored(el) || (el.closest && el.closest('select, #auto-applier-bar'))) return false;
+    const t = mpTxt(el);
+    return t.length < 45 && t.split('\n').filter(x => x.trim()).length === 1 && /^select\s+\S/i.test(t);
+  });
+  return c.filter(x => !c.some(o => o !== x && x.contains(o)));
+}
+function mpDropdownControls() {
+  const out = [];
+  mpDeepElements().forEach(el => {
+    if (mpIgnored(el) || !mpVisible(el) || (el.closest && el.closest('#auto-applier-bar'))) return;
+    if (el.tagName === 'SELECT') { if (!el.multiple) out.push({ el, kind: 'native' }); }
+    else if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && el.matches && el.matches('[role="combobox"], [aria-haspopup="listbox"]')) out.push({ el, kind: 'custom' });
+  });
+  mpPlaceholderTriggers().forEach(el => { if (!out.some(o => o.el === el || o.el.contains(el) || el.contains(o.el))) out.push({ el, kind: 'custom' }); });
+  return out;
+}
+function mpDropdownValue(c) {
+  if (c.kind === 'native') {
+    const o = c.el.options[c.el.selectedIndex]; const t = o ? o.text.trim() : '';
+    return (!o || !o.value || MP_PLACEHOLDER.test(t)) ? '' : t;
+  }
+  const t = mpFirstLine(mpTxt(c.el));
+  return (!t || MP_PLACEHOLDER.test(t)) ? '' : t;
+}
+function mpKeysFor(c) {
+  const keys = [];
+  if (c.kind === 'native') {
+    const ph = Array.from(c.el.options).find(o => !o.value || MP_PLACEHOLDER.test(o.text.trim()));
+    if (ph) { const k = mpPhKey(ph.text); if (k) keys.push(k); }
+    const l = mpControlLabel(c.el); if (l) keys.push(l);
+    const n = c.el.getAttribute('name') || c.el.id; if (n) keys.push('@' + n);
+  } else {
+    const k = mpPhKey(mpTxt(c.el));
+    if (k) keys.push(k);
+    else { const a = mpLabelAbove(c.el); if (a) keys.push(a); const l = mpControlLabel(c.el); if (l) keys.push(l); }
+  }
+  return Array.from(new Set(keys));
+}
+function mpCollectDropdowns() {                 // synchronous snapshot of what is currently selected
+  const map = {};
+  mpDropdownControls().forEach(c => { const v = mpDropdownValue(c); if (v) mpKeysFor(c).forEach(k => { map[k] = v; }); });
+  return map;
+}
+async function mpSaveDropdowns(map) {
+  if (!map || !Object.keys(map).length) return;
+  const cur = await new Promise(r => chrome.storage.local.get(['mpDropdowns'], x => r(x.mpDropdowns || {})));
+  chrome.storage.local.set({ mpDropdowns: { ...cur, ...map } });
+}
+function mpRequiredErrorShown() {
+  return mpDeepElements().some(el => !['SCRIPT', 'STYLE', 'HTML', 'BODY'].includes(el.tagName) && mpVisible(el) &&
+    /^this field is required\.?$/i.test(((el.innerText || el.textContent || '') + '').trim()));
+}
+function mpDeepFindAll(re, maxLen) {            // leaf-most visible elements whose whole text matches re
+  const skip = new Set(['SCRIPT', 'STYLE', 'HTML', 'BODY', 'HEAD', 'NOSCRIPT', 'SELECT']);
+  const c = mpDeepElements().filter(el => {
+    if (skip.has(el.tagName) || !mpVisible(el) || (el.closest && el.closest('#auto-applier-bar'))) return false;
+    const t = mpTxt(el).toLowerCase().replace(/\s+/g, ' ');
+    return t.length > 0 && t.length < (maxLen || 60) && re.test(t);
+  });
+  return c.filter(x => !c.some(o => o !== x && x.contains(o)));
+}
+async function mpUnfilledReport() {
+  const saved = await new Promise(r => chrome.storage.local.get(['mpDropdowns'], x => r(x.mpDropdowns || {})));
+  return mpDropdownControls().filter(c => !mpDropdownValue(c)).map(c => {
+    const keys = mpKeysFor(c); const hit = keys.find(k => saved[k]);
+    return `${keys[0] || 'dropdown'} [${c.kind}${hit ? ', saved but could not select "' + saved[hit] + '"' : ', no saved answer'}]`;
+  });
+}
+function mpUnfilledDropdowns() { return mpDropdownControls().filter(c => !mpDropdownValue(c)).map(c => mpKeysFor(c)[0] || 'dropdown'); }
+
+async function mpFillDropdowns() {
+  const saved = await new Promise(r => chrome.storage.local.get(['mpDropdowns'], x => r(x.mpDropdowns || {})));
+  if (!Object.keys(saved).length) return 0;
+  let total = 0;
+  for (let pass = 0; pass < 6; pass++) {        // several passes: Sub Industry / Current Role only fill after their parent is set
+    let did = 0, waiting = false;
+    for (const c of mpDropdownControls()) {
+      if (mpDropdownValue(c)) continue;
+      const key = mpKeysFor(c).find(k => saved[k]);
+      if (!key) continue;
+      const want = mpNorm(saved[key]);
+      if (c.kind === 'native') {
+        const opts = Array.from(c.el.options).filter(o => o.value && !MP_PLACEHOLDER.test(o.text.trim()));
+        if (!opts.length) { waiting = true; continue; }          // options not loaded yet
+        const opt = opts.find(o => mpNorm(o.text) === want) || opts.find(o => mpNorm(o.text).includes(want));
+        if (!opt) continue;
+        c.el.value = opt.value;
+        ['input', 'change'].forEach(t => c.el.dispatchEvent(new Event(t, { bubbles: true })));
+        c.el.dispatchEvent(new Event('blur', { bubbles: false }));
+        c.el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      } else {                                                    // custom dropdown: open it, click the option by its text
+        const wantTxt = saved[key].trim().toLowerCase().replace(/\s+/g, ' ');
+        const pick = () => {
+          const ok = o => !c.el.contains(o) && !o.contains(c.el);
+          let cands = mpDeepFindAll(new RegExp('^' + mpEsc(wantTxt) + '$')).filter(ok);
+          if (!cands.length) cands = mpDeepFindAll(new RegExp(mpEsc(wantTxt))).filter(ok);
+          if (!cands.length) return null;
+          const tb = c.el.getBoundingClientRect().bottom;
+          cands.sort((x, y) => Math.abs(x.getBoundingClientRect().top - tb) - Math.abs(y.getBoundingClientRect().top - tb));   // nearest to this dropdown
+          return cands[0];
+        };
+        mpRealClick(c.el);
+        await mpSleep(800);
+        let o = pick();
+        if (!o && c.el.parentElement) { mpRealClick(c.el.parentElement); await mpSleep(800); o = pick(); }
+        if (!o) { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); waiting = true; await mpSleep(300); continue; }
+        mpRealClick(o);
+      }
+      c.el.style.outline = '2px solid #3b82f6';
+      did++; total++;
+      await mpSleep(1100);                                        // let dependent dropdowns load
+    }
+    if (!did && !waiting) break;
+    if (!did) await mpSleep(1500);
+  }
+  return total;
+}
+
 // Multi-step application: personal info -> Next -> privacy -> Apply
 async function mpFormLoop() {
   const MAX_STEPS = 8;
@@ -543,12 +833,23 @@ async function mpFormLoop() {
     mpStatus(`${tag} Step ${st.formStep + 1}: filling details...`);
     scope = mpScope();
     const filled = mpFillForm(profile);
+    mpStatus(`${tag} Step ${st.formStep + 1}: selecting remembered dropdowns...`);
+    const ddFilled = await mpFillDropdowns();
+    mpRevalidate();
     const ticked = mpTickConsent(scope);
     await mpSleep(1000);           // let the site enable the button after ticking
     scope = mpScope();
 
-    const submit = mpFindSubmit(scope);
-    const next = mpFindNext(scope);
+    // Which page is this?  Privacy/consent checkboxes present -> final page (Apply Now); otherwise personal info (Next).
+    const isFinalPage = mpConsentBoxes(scope).length > 0;
+    let submit = null, next = null;
+    for (let w = 0; w < 6; w++) {               // wait up to ~6s for the site to enable the button
+      mpRevalidate();
+      if (isFinalPage) { mpTickConsent(document); submit = mpFindSubmit(document); }
+      else { next = mpFindNext(document); if (!next) submit = mpFindSubmit(document); }
+      if (submit || next) break;
+      await mpSleep(1000);
+    }
 
     if (submit) {                   // FINAL: Apply / Submit
       mpTickConsent(document); await mpSleep(500);   // consent ON, marketing OFF, just before applying
@@ -558,14 +859,15 @@ async function mpFormLoop() {
       const after = { ...st, formStep: 0, applied: st.applied + 1, idx: st.idx + 1, stage: 'detail' };
       if (after.idx >= after.queue.length) after.running = false;
       await mpSet(after);
-      submit.click();
+      mpRealClick(submit);
       await mpSleep(3500);
-      // still on a form with validation errors? then it did NOT go through
-      if (!mpLooksSuccessful() && mpHasErrors(mpScope())) {
-        const fixed = { ...(await mpGet()), applied: after.applied - 1, skipped: after.skipped + 1 };
-        await mpSet(fixed);
-        mpStatus(`${tag} Form has errors (CV/required field?) - skipped`);
-        await mpSleep(1500);
+      // Form rejected (required field empty)? Then it did NOT go through: undo the count and STOP on the page (no navigation, no "Leave site?").
+      if (!mpLooksSuccessful() && (mpHasErrors(mpScope()) || mpRequiredErrorShown())) {
+        const rep = await mpUnfilledReport();
+        await mpSet({ ...(await mpGet()), applied: after.applied - 1, idx: st.idx, stage: 'form', running: false });
+        mpButton(false);
+        mpStatus(`${tag} NOT applied - form rejected. Empty: ${rep.join('; ') || 'see red fields'}. Fill them once (or type them in the popup) and press Start again.`);
+        return;
       }
       const cur = await mpGet();
       if (cur && cur.running) {
@@ -583,9 +885,16 @@ async function mpFormLoop() {
       mpStatus(`${tag} Clicking ${mpText(next)}...`);
       next.scrollIntoView({ behavior: 'smooth', block: 'center' });
       await mpSleep(600);
-      await mpSet({ ...st, formStep: st.formStep + 1 }); // persisted in case Next reloads the page
-      next.click();
+      await mpSet({ ...st, formStep: st.formStep + 1, noBtn: 0 }); // persisted in case Next reloads the page
+      mpRealClick(next);
       await mpSleep(2500);
+      if (mpRequiredErrorShown()) {          // site refused to move on: stop here, no navigation, no 'Leave site?'
+        const rep = await mpUnfilledReport();
+        await mpSet({ ...(await mpGet()), running: false });
+        mpButton(false);
+        mpStatus(`${tag} Required fields empty${rep.length ? ': ' + rep.join('; ') : ''}. Pick them once yourself (or type them in the popup), then press Start again.`);
+        return;
+      }
       continue;                     // loop again for the next step (or the script restarts on a new page)
     }
 
@@ -603,7 +912,7 @@ async function mpFormLoop() {
     if (mpFindDisabledNext()) {
       st.noBtn = (st.noBtn || 0) + 1;
       await mpSet(st);
-      if (st.noBtn >= 3) {
+      if (st.noBtn >= 8) {
         const missing = mpEmptyRequired();
         await mpSet({ ...st, running: false, noBtn: 0 });
         mpButton(false);
@@ -617,6 +926,12 @@ async function mpFormLoop() {
     // Nothing clickable yet: wait a little and retry before giving up
     st.noBtn = (st.noBtn || 0) + 1;
     await mpSet(st);
+    if (st.noBtn >= 3 && window.location.pathname.includes('/job-apply')) {
+      await mpSet({ ...st, running: false, noBtn: 0 });
+      mpButton(false);
+      mpStatus(`${tag} Stopped: no Next/Apply Now found. Buttons: ${mpButtonTexts() || 'none'} || ${mpDiag()}`);
+      return;
+    }
     if (st.noBtn >= 3) {
       mpStatus(`${tag} No Next/Apply button found (filled ${filled}, ticked ${ticked}) - skipping`);
       await mpSleep(1500);
@@ -639,4 +954,34 @@ setTimeout(() => {
   injectControlPanel();
   if (isMichaelPage()) mpResume();
   if (typeof isIndeed === 'function' && isIndeed()) indResume();
+  if (typeof isNaukri === 'function' && isNaukri()) nkResume();
 }, 2000);
+
+// Learn dropdown choices from REAL user clicks/changes (synthetic events from this script are not trusted, so they never overwrite your choices)
+let mpLastUserClick = null;
+function mpLearnFromClick(target, now) {
+  const optText = mpFirstLine(mpTxt(target));
+  const prev = mpLastUserClick;
+  let ph = '';                                                  // placeholder name of what was clicked, read BEFORE the site changes it
+  for (let n = target, i = 0; n && i < 3; n = n.parentElement, i++) { const k = mpPhKey(mpTxt(n)); if (k) { ph = k; break; } }
+  mpLastUserClick = { el: target, t: now, ph, rect: target.getBoundingClientRect ? target.getBoundingClientRect() : null };
+  if (!prev || now - prev.t > 20000 || !optText || optText.length > 80 || MP_PLACEHOLDER.test(optText)) return;
+  setTimeout(() => {                                            // previous click = open dropdown, this click = chosen option
+    const want = mpNorm(optText);
+    let hit = null;
+    for (let n = prev.el, i = 0; n && n.isConnected && i < 5; n = n.parentElement, i++) { if (mpNorm(mpFirstLine(mpTxt(n))) === want) { hit = n; break; } }
+    if (!hit && prev.ph && mpDeepFindAll(new RegExp('^' + mpEsc(optText.toLowerCase().replace(/\s+/g, ' ')) + '$')).length) hit = prev.el;   // trigger was re-rendered
+    if (!hit) return;
+    const key = prev.ph || (hit.isConnected ? mpLabelAbove(hit) : '');
+    if (key) mpSaveDropdowns({ [key]: optText });
+  }, 600);
+}
+if (isMichaelPage()) {
+  const learnNow = () => { if (window.location.pathname.includes('/job-apply')) mpSaveDropdowns(mpCollectDropdowns()); };
+  document.addEventListener('click', e => {
+    if (!e.isTrusted || !window.location.pathname.includes('/job-apply')) return;
+    learnNow(); setTimeout(learnNow, 700);                      // native <select> snapshot (sync = before Next/Apply navigates)
+    mpLearnFromClick(e.target, Date.now());                     // custom dropdown: open + pick option
+  }, true);
+  document.addEventListener('change', e => { if (e.isTrusted) setTimeout(learnNow, 300); }, true);
+}

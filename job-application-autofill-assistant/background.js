@@ -59,6 +59,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     sendResponse({ answer });
   } else if (request.action === "whoami") {
     sendResponse({ tabId: sender.tab ? sender.tab.id : null });
+  } else if (request.action === "open_tab") {
+    if (request.url && /^https:\/\/([a-z0-9-]+\.)*naukri\.com\//.test(request.url)) {
+      chrome.tabs.create({ url: request.url, active: true, openerTabId: sender.tab ? sender.tab.id : undefined }, (tab) => sendResponse({ ok: true, tabId: tab ? tab.id : null }));
+    } else sendResponse({ ok: false });
+  } else if (request.action === "close_tab_id") {
+    if (request.tabId) chrome.tabs.remove(request.tabId, () => void chrome.runtime.lastError);
+    sendResponse({ ok: true });
   } else if (request.action === "close_tab") {
     if (sender.tab) chrome.tabs.remove(sender.tab.id);
     sendResponse({ ok: true });

@@ -1,5 +1,5 @@
 document.addEventListener('DOMContentLoaded', () => {
-  const fields = ['fullName', 'email', 'jobTitle', 'city', 'exp', 'currentCtc', 'expectedCtc', 'notice', 'phone'];
+  const fields = ['fullName', 'email', 'jobTitle', 'city', 'titleFilter', 'excludeWords', 'ddIndustry', 'ddSubIndustry', 'ddDepartment', 'ddRole', 'nkRules', 'nkSkillYears', 'exp', 'currentCtc', 'expectedCtc', 'notice', 'phone'];
 
   // Restore saved data
   chrome.storage.local.get(fields, (data) => {
@@ -16,11 +16,39 @@ document.addEventListener('DOMContentLoaded', () => {
       const el = document.getElementById(f);
       if (el) profile[f] = el.value.trim();
     });
-    chrome.storage.local.set(profile, callback);
+    chrome.storage.local.set(profile, () => {
+      // seed the remembered-dropdown answers from the typed values (learned values are kept for everything else)
+      chrome.storage.local.get(['mpDropdowns'], (d) => {
+        const m = { ...(d.mpDropdowns || {}) };
+        const put = (keys, v) => { if (v) keys.forEach(k => { m[k] = v; }); };
+        put(['industry', 'what industry do you currently work in'], profile.ddIndustry);
+        put(['sub industry'], profile.ddSubIndustry);
+        put(['department', 'what department do you currently work in'], profile.ddDepartment);
+        put(['current role'], profile.ddRole);
+        chrome.storage.local.set({ mpDropdowns: m }, () => { showRemembered(); callback && callback(); });
+      });
+    });
   };
+  const showRemembered = () => chrome.storage.local.get(['mpDropdowns'], (d) => {
+    const m = d.mpDropdowns || {}, keys = Object.keys(m).filter(k => !k.startsWith('@'));
+    const el = document.getElementById('ddList');
+    if (el) el.textContent = keys.length ? 'Remembered:\n' + keys.map(k => k + ' -> ' + m[k]).join('\n') : 'Nothing remembered yet.';
+  });
+  showRemembered();
+  const showNk = () => chrome.storage.local.get(['nkLearned'], (d) => {
+    const m = d.nkLearned || {}, ks = Object.keys(m);
+    const el = document.getElementById('nkList');
+    if (el) el.textContent = ks.length ? 'Learned Naukri answers:\n' + ks.map(k => k.slice(0, 40) + ' -> ' + m[k]).join('\n') : 'No learned Naukri answers yet.';
+  });
+  showNk();
+  document.getElementById('forgetNk').addEventListener('click', () => chrome.storage.local.remove('nkLearned', () => { showNk(); alert('Learned Naukri answers cleared.'); }));
 
   document.getElementById('saveBtn').addEventListener('click', () => {
     saveProfile(() => alert('Preferences Saved!'));
+  });
+
+  document.getElementById('forgetDd').addEventListener('click', () => {
+    chrome.storage.local.remove('mpDropdowns', () => { showRemembered(); alert('Remembered dropdown answers cleared.'); });
   });
 
   // Naukri Search & Open
@@ -61,7 +89,7 @@ document.addEventListener('DOMContentLoaded', () => {
     saveProfile(() => {
       const title = document.getElementById('jobTitle').value.trim();
       const city = document.getElementById('city').value.trim();
-      const targetUrl = `https://in.indeed.com/jobs?q=${encodeURIComponent(title)}&l=${encodeURIComponent(city)}`;
+      const targetUrl = `https://in.indeed.com/jobs?q=${encodeURIComponent(title)}&l=${encodeURIComponent(city)}&iafilter=1`;   // iafilter=1: Indeed Apply (Easily apply) jobs only
       chrome.tabs.create({ url: targetUrl });
     });
   });

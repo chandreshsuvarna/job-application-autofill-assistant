@@ -1,4 +1,4 @@
-Job Application Auto-Fill Assistant  (v1.2.0)
+Job Application Auto-Fill Assistant  (v1.9.0)
 =============================================
 
 SITES
@@ -35,6 +35,9 @@ INDEED AUTO-APPLY (in.indeed.com)
 3. For up to 15 jobs it will: open the job -> click "Apply now" -> in the
    Smart Apply tab fill contact/salary/experience fields -> Continue ... ->
    "Submit your application" -> close that tab -> next job.
+3b. v1.7: the same title filter / skip words as Michael Page (popup) are applied to Indeed job titles BEFORE opening a job,
+   and it moves on to the next result pages (up to 60 cards) until 15 applications are done.
+   The popup's Indeed button adds &iafilter=1 (Easily apply jobs only; Indeed may ignore it on some accounts).
 4. Skipped automatically: "Apply on company site" jobs, jobs already
    applied, and jobs with questions it can't answer from your profile
    (e.g. "years of experience with <specific skill>", yes/no screening
@@ -42,6 +45,33 @@ INDEED AUTO-APPLY (in.indeed.com)
 5. If you're already on a smartapply.indeed.com form, Start just finishes
    that one application. Change IND_MAX_JOBS at the top of indeed.js to
    raise/lower the per-run limit.
+
+TITLE FILTER (Michael Page)
+- Popup: "Job title must contain" (comma-separated alternatives, e.g. IT Manager, IT Head, Head of IT, CIO)
+  and "Skip titles containing" (default: presales, pre-sales, sales). Only matching jobs are applied to.
+  Leave the first box empty to use the words from Target Job Title. The next 5 result pages are scanned
+  automatically to find enough matches. Press Save Profile Settings after editing.
+
+REMEMBERED DROPDOWNS (Michael Page)
+- The first time a dropdown (Industry, Sub Industry, Department, Current Role...) is empty, pick it
+  yourself and click Next. The choice is saved by field label and re-selected automatically on
+  every later job (parent first, so Sub Industry/Current Role fill after Industry/Department).
+- Or type the answers once in the popup (Michael Page dropdown answers) - exact option text - and Save.
+- If the form is rejected (red "This field is required"), the run STOPS on that page and lists what is empty.
+- Popup -> "Forget remembered dropdown answers" clears them.
+
+NAUKRI AUTO-APPLY (naukri.com)  - rewritten in v1.8
+1. Log in to Naukri. Open a search ("Naukri" button in the popup) or Recommended jobs, then press "Start Auto-Apply".
+2. Only jobs whose title matches the popup's "Job title must contain" / not in "Skip titles containing" are used.
+3. Each job opens in a new tab (opened by the extension), "Apply" is clicked, the tab closes, the next job follows.
+   Up to 15 successful applications; it also moves to the next result pages.
+4. Skipped: "Apply on company site" and already-applied jobs.
+5. RECRUITER QUESTIONS (v1.9): when Naukri shows "Kindly answer all the recruiter's questions" it answers them, in this order:
+   (a) your rules in the popup ("zoho = 3", "relocate = Yes"), (b) answers it learned from you before,
+   (c) your profile (total experience, current/expected CTC, notice period, city, phone, email),
+   (d) unknown question -> it waits up to 90 s for YOU to answer (type + Save) and remembers the answer.
+   "Years of experience in <skill>" is never answered with your total experience - set a rule or answer it once.
+   Please keep answers truthful - recruiters read them.
 
 NOTES
 - Michael Page may ask for a CV upload or extra questions; those can't be
