@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; width: 320px; padding: 14px; background: #0d1117; color: #c9d1d9; margin: 0; }
+    h3 { margin: 0 0 12px 0; font-size: 15px; color: #58a6ff; text-align: center; }
+    .section-title { font-size: 11px; font-weight: bold; color: #7ee787; margin-top: 12px; text-transform: uppercase; border-bottom: 1px solid #30363d; padding-bottom: 3px; }
+    label { font-size: 11px; color: #8b949e; display: block; margin-top: 8px; }
+    input { width: 100%; box-sizing: border-box; padding: 6px 8px; background: #161b22; border: 1px solid #30363d; color: #f0f6fc; border-radius: 6px; margin-top: 3px; font-size: 12px; outline: none; }
+    input:focus { border-color: #58a6ff; }
+    button { width: 100%; padding: 8px; margin-top: 10px; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; font-size: 12px; transition: background 0.2s; }
+    #saveBtn { background: #238636; color: white; margin-top: 14px; }
+    #saveBtn:hover { background: #2ea043; }
+    .portal-container { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .portal-btn { background: #21262d; border: 1px solid #30363d; color: #58a6ff; flex: 1 1 30%; padding: 8px; }
+    .portal-btn:hover { background: #30363d; }
+  </style>
+</head>
+<body>
+  <h3>Auto Job Search & Applier</h3>
+
+  <div class="section-title">Search Target</div>
+  <label>Target Job Title</label>
+  <input type="text" id="jobTitle" value="IT Manager">
+  
+  <label>Target City</label>
+  <input type="text" id="city" value="Mumbai">
+
+  <label>Job title must contain - any of (comma separated, Michael Page)</label>
+  <input type="text" id="titleFilter" placeholder="IT Manager, IT Head, Head of IT, CIO">
+
+  <label>Skip titles containing (comma separated)</label>
+  <input type="text" id="excludeWords" value="presales, pre-sales, sales">
+
+  <div class="section-title">Application Profile</div>
+  <label>Full Name</label>
+  <input type="text" id="fullName" placeholder="John Doe">
+
+  <label>Email Address</label>
+  <input type="text" id="email" placeholder="john.doe@example.com">
+
+  <label>Total Experience (Years)</label>
+  <input type="text" id="exp" value="5">
+
+  <label>Current CTC (₹)</label>
+  <input type="text" id="currentCtc" value="1650000">
+
+  <label>Expected CTC (₹)</label>
+  <input type="text" id="expectedCtc" value="1800000">
+
+  <label>Notice Period</label>
+  <input type="text" id="notice" value="30 Days">
+
+  <label>Phone Number</label>
+  <input type="text" id="phone" value="+919876543210">
+
+  <div class="section-title">Michael Page dropdown answers (exact option text)</div>
+  <label>Industry</label>
+  <input type="text" id="ddIndustry" placeholder="Industrial / Manufacturing">
+  <label>Sub Industry</label>
+  <input type="text" id="ddSubIndustry" placeholder="exact text of the option you pick">
+  <label>Department</label>
+  <input type="text" id="ddDepartment" placeholder="Technology">
+  <label>Current Role</label>
+  <input type="text" id="ddRole" placeholder="exact text of the option you pick">
+  <pre id="ddList" style="font-size:10px;color:#8b949e;white-space:pre-wrap;margin:8px 0 0 0;"></pre>
+
+  <div class="section-title">Naukri recruiter questions</div>
+  <label>How to answer recruiter questions</label>
+  <select id="nkMode" style="width:100%;box-sizing:border-box;padding:6px 8px;background:#161b22;border:1px solid #30363d;color:#f0f6fc;border-radius:6px;margin-top:3px;font-size:12px;">
+    <option value="manual">Manual - I answer every question myself</option>
+    <option value="auto">Automatic (5 s to override by clicking/typing)</option>
+  </select>
+  <label>Your answer rules - one per line: keyword = answer</label>
+  <textarea id="nkRules" rows="5" placeholder="zoho = 3&#10;sap = 5&#10;relocate = Yes&#10;notice = 30 days" style="width:100%;box-sizing:border-box;padding:6px 8px;background:#161b22;border:1px solid #30363d;color:#f0f6fc;border-radius:6px;margin-top:3px;font-size:12px;outline:none;"></textarea>
+  <label>Default years for "experience in &lt;skill&gt;" questions (blank = ask me; answer honestly)</label>
+  <input type="text" id="nkSkillYears" placeholder="leave blank to answer each one yourself once">
+  <pre id="nkList" style="font-size:10px;color:#8b949e;white-space:pre-wrap;margin:8px 0 0 0;"></pre>
+  <button id="forgetNk" style="background:#21262d;color:#8b949e;border:1px solid #30363d;margin-top:6px;">Forget learned Naukri answers</button>
+
+  <button id="saveBtn">Save Profile Settings</button>
+  <button id="forgetDd" style="background:#21262d;color:#8b949e;border:1px solid #30363d;margin-top:6px;">Forget remembered dropdown answers</button>
+
+  <div class="section-title">Launch Search & Auto-Apply</div>
+  <div class="portal-container">
+    <button class="portal-btn" id="openNaukri">Naukri</button>
+    <button class="portal-btn" id="openLinkedIn">LinkedIn</button>
+    <button class="portal-btn" id="openShine">Shine</button>
+    <button class="portal-btn" id="openIndeed">Indeed</button>
+    <button class="portal-btn" id="openMichaelPage">Michael Page</button>
+  </div>
+
+  <script src="popup.js"></script>
+<p style="text-align:center; font-size:11px; color:grey;">
+Developed by Chandresh Suvarna
+</p>
+</body>
+</html>
